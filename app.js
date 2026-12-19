@@ -1,0 +1,273 @@
+(() => {
+  "use strict";
+
+  const REPO_URL = "https://github.com/sadeeqdahuwa/cloud-link-grabber-ui";
+  const ZIP_URL = "https://raw.githubusercontent.com/sadeeqdahuwa/cloud-link-grabber-vercel/main/cloud-grabber.zip";
+  const COLAB_URL = "https://colab.research.google.com/";
+
+  const $ = (id) => document.getElementById(id);
+  const el = {
+    form: $("configForm"),
+    url: $("urlInput"),
+    filter: $("filterInput"),
+    out: $("outInput"),
+    outPreview: $("outPreview"),
+    outCsvPreview: $("outCsvPreview"),
+    stopAt: $("stopAtInput"),
+    waitMs: $("waitMsInput"),
+    maxScrolls: $("maxScrollsInput"),
+    maxNoGrowth: $("maxNoGrowthInput"),
+    timeoutMs: $("timeoutMsInput"),
+    debug: $("debugInput"),
+    error: $("formError"),
+    copyCell: $("copyCellBtn"),
+    copyCommand: $("copyCommandBtn"),
+    copySettings: $("copySettingsBtn"),
+    setupCode: $("setupCellCode"),
+    commandCode: $("commandCode"),
+    settingsCode: $("settingsCode"),
+    toast: $("toast"),
+    githubLink: $("githubLink"),
+    zipLink: $("zipLink"),
+    footerRepo: $("footerRepo"),
+    tabs: [$("tabSetupCell"), $("tabCommand"), $("tabSettings")],
+    panels: [$("panelSetupCell"), $("panelCommand"), $("panelSettings")],
+  };
+
+  el.githubLink.href = REPO_URL;
+  el.footerRepo.href = REPO_URL;
+  el.zipLink.href = ZIP_URL;
+
+  function toast(message, isError = false) {
+    el.toast.textContent = message;
+    el.toast.classList.toggle("error", isError);
+    el.toast.classList.add("show");
+    clearTimeout(toast._timer);
+    toast._timer = setTimeout(() => el.toast.classList.remove("show"), 2600);
+  }
+
+  function safeBaseName(name) {
+    const base = String(name || "links").trim() || "links";
+    const cleaned = base.replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 80);
+    return cleaned || "links";
+  }
+
+  function num(value, fallback, min, max) {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, n));
+  }
+
+  function settings() {
+    return {
+      url: el.url.value.trim(),
+      filter: el.filter.value,
+      out: safeBaseName(el.out.value),
+      stopAt: el.stopAt.value.trim(),
+      waitMs: num(el.waitMs.value, 1500, 200, 30000),
+      maxScrolls: num(el.maxScrolls.value, 800, 1, 5000),
+      maxNoGrowth: num(el.maxNoGrowth.value, 10, 1, 100),
+      timeoutMs: num(el.timeoutMs.value, 60000, 5000, 180000),
+      debug: el.debug.checked,
+    };
+  }
+
+  function shellQuote(value) {
+    return "'" + String(value ?? "").replace(/'/g, "'\\''") + "'";
+  }
+
+  function pythonLiteral(value) {
+    return JSON.stringify(value, null, 2)
+      .replace(/\btrue\b/g, "True")
+      .replace(/\bfalse\b/g, "False")
+      .replace(/\bnull\b/g, "None");
+  }
+
+  function commandFor(s) {
+    const parts = [
+      "!node grab-links.mjs",
+      "--url " + shellQuote(s.url),
+      "--out " + shellQuote(s.out),
+      "--filter " + shellQuote(s.filter),
+      "--max-scrolls " + s.maxScrolls,
+      "--max-no-growth " + s.maxNoGrowth,
+      "--wait-ms " + s.waitMs,
+      "--timeout-ms " + s.timeoutMs,
+    ];
+    if (s.stopAt) parts.push("--stop-at " + shellQuote(s.stopAt));
+    if (s.debug) parts.push("--debug");
+    return parts.join(" ");
+  }
+
+  function setupCellFor(s) {
+    const settingsPy = pythonLiteral(s);
+    const lines = [
+      "# Cloud Link Grabber — paste this whole cell into a blank Colab notebook.",
+      "import json, os, subprocess, time, urllib.request",
+      "from pathlib import Path",
+      "",
+      "SETTINGS = " + settingsPy,
+      "",
+      "# Save settings so the Colab web UI opens with your choices already filled in.",
+      'Path("ui-settings.json").write_text(json.dumps(SETTINGS, indent=2), encoding="utf-8")',
+      'print("Saved ui-settings.json")',
+      "",
+      "# Download and unzip the grabber files.",
+      'ZIP_URL = "' + ZIP_URL + '"',
+      'subprocess.run(f\'curl -L -o /content/cloud-grabber.zip "{ZIP_URL}"\', shell=True, check=True)',
+      'subprocess.run("unzip -o /content/cloud-grabber.zip -d /content/cloud-grabber", shell=True, check=True)',
+      "%cd /content/cloud-grabber/cloud",
+      "",
+      "# Install Node + Playwright browser.",
+      'print("Installing Node.js and Playwright...")',
+      'subprocess.run(',
+      '    "curl -fsSL https://deb.nodesource.com/setup_20.x | bash - && "',
+      '    "apt-get install -y nodejs && npm install && "',
+      '    "npx playwright install --with-deps chromium",',
+      '    shell=True,',
+      '    check=True,',
+      ")",
+      "",
+      "# Start the web UI inside Colab.",
+      'print("Starting Cloud Grabber UI...")',
+      "PORT = 8787",
+      'log_path = Path("cloud_ui_server.log")',
+      'log_file = open(log_path, "w", encoding="utf-8")',
+      "server = subprocess.Popen(",
+      '    ["node", "server.mjs", f"--port={PORT}"],',
+      "    stdout=log_file,",
+      "    stderr=subprocess.STDOUT,",
+      "    cwd=os.getcwd(),",
+      ")",
+      "",
+      "for _ in range(30):",
+      "    try:",
+      '        urllib.request.urlopen(f"http://127.0.0.1:{PORT}/", timeout=2)',
+      "        break",
+      "    except Exception:",
+      "        time.sleep(1)",
+      "else:",
+      '    print("Server did not start. Log:")',
+      '    print(log_path.read_text(encoding="utf-8", errors="replace"))',
+      '    raise RuntimeError("Cloud Grabber UI failed to start")',
+      "",
+      "try:",
+      "    from google.colab.output import eval_js",
+      '    public_url = eval_js(f"google.colab.kernel.proxyPort({PORT})")',
+      "except Exception:",
+      '    public_url = f"http://localhost:{PORT}"',
+      "",
+      'print("\\nCloud Grabber UI is running:")',
+      "print(public_url)",
+      'print("\\nOpen that URL in a new tab. Your settings are already loaded.")',
+      'print("If Colab asks for sign-in, allow it — this is your own Colab proxy URL.")',
+      "print(\"\\nTo stop the server later: !pkill -f 'node server.mjs'\")",
+    ];
+    return lines.join("\n") + "\n";
+  }
+
+  function render() {
+    const s = settings();
+    el.outPreview.textContent = `${s.out}.txt`;
+    el.outCsvPreview.textContent = `${s.out}.csv`;
+    el.setupCode.textContent = setupCellFor(s);
+    el.commandCode.textContent = commandFor(s);
+    el.settingsCode.textContent = JSON.stringify(s, null, 2) + "\n";
+  }
+
+  function validate() {
+    const s = settings();
+    if (!s.url) {
+      el.error.textContent = "Add a page/profile URL first.";
+      el.url.focus();
+      return null;
+    }
+    if (!/^https?:\/\//i.test(s.url)) {
+      el.error.textContent = "The URL must start with http:// or https://.";
+      el.url.focus();
+      return null;
+    }
+    el.error.textContent = "";
+    return s;
+  }
+
+  async function copyText(text, label) {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(`${label} copied`);
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      toast(ok ? `${label} copied` : `Could not copy ${label}`, !ok);
+    }
+  }
+
+  async function copySetup() {
+    const s = validate();
+    if (!s) return;
+    await copyText(setupCellFor(s), "Colab setup cell");
+  }
+
+  async function copyCommand() {
+    const s = validate();
+    if (!s) return;
+    await copyText(commandFor(s), "Command");
+  }
+
+  async function copySettingsJson() {
+    const s = validate();
+    if (!s) return;
+    await copyText(JSON.stringify(s, null, 2) + "\n", "Settings JSON");
+  }
+
+  function activateTab(index) {
+    el.tabs.forEach((tab, i) => {
+      const active = i === index;
+      tab.classList.toggle("active", active);
+      tab.setAttribute("aria-selected", String(active));
+      tab.tabIndex = active ? 0 : -1;
+      el.panels[i].hidden = !active;
+      el.panels[i].classList.toggle("active", active);
+    });
+  }
+
+  el.form.addEventListener("input", () => {
+    el.error.textContent = "";
+    render();
+  });
+  el.form.addEventListener("submit", (e) => e.preventDefault());
+
+  el.copyCell.addEventListener("click", copySetup);
+  el.copyCommand.addEventListener("click", copyCommand);
+  el.copySettings.addEventListener("click", copySettingsJson);
+
+  document.querySelectorAll("[data-copy-target]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const target = $(btn.dataset.copyTarget);
+      if (target) await copyText(target.textContent, "Code");
+    });
+  });
+
+  el.tabs.forEach((tab, index) => {
+    tab.addEventListener("click", () => activateTab(index));
+    tab.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+      e.preventDefault();
+      const next = e.key === "ArrowRight"
+        ? (index + 1) % el.tabs.length
+        : (index - 1 + el.tabs.length) % el.tabs.length;
+      activateTab(next);
+      el.tabs[next].focus();
+    });
+  });
+
+  activateTab(0);
+  render();
+})();
